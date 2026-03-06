@@ -265,16 +265,22 @@ header h1 {
   padding: 2px;
 }
 
+.cell-select-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .cell-select {
   width: 100%;
-  min-width: 85px;
-  padding: 0.35rem 0.5rem;
+  min-width: 88px;
+  padding: 0.3rem 0.45rem;
   border-radius: 6px;
   border: 1px solid var(--border);
   background: transparent;
   color: inherit;
   font-family: inherit;
-  font-size: 0.8rem;
+  font-size: 0.75rem;
   cursor: pointer;
   transition: border-color 0.2s, box-shadow 0.2s;
 }

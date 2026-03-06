@@ -44,6 +44,7 @@ const TIME_BLOCKS = [
 const STORAGE_KEY = 'schoolSchedule';
 const TITULARIS_STORAGE_KEY = 'schoolTitularis';
 const LABEL_COLORS_STORAGE_KEY = 'schoolLabelColors';
+const MAX_SELECTIONS_PER_CELL = 2;
 
 const DEFAULT_LABEL_COLORS = {
   'VICTOR': { bg: '#e67e22', hoofd: 'VICTOR' },
@@ -138,6 +139,7 @@ function renderAllMatrices() {
   const container = document.getElementById('schedules-container');
   if (!container) return;
   container.innerHTML = '';
+  const schedule = getScheduleFromStorage();
   
   DAYS.forEach((day, dayIdx) => {
     const daySection = document.createElement('section');
@@ -175,15 +177,8 @@ function renderAllMatrices() {
       tr.appendChild(groupCell);
       for (let colIdx = 0; colIdx < 9; colIdx++) {
         const td = document.createElement('td');
-        const schedule = getScheduleFromStorage();
-        const currentVal = schedule.find(s => s.day === dayIdx && s.row === rowIdx && s.col === colIdx)?.teacher || '';
-        const available = getAvailableLabelsForSlot(dayIdx, colIdx, rowIdx, currentVal);
-        td.innerHTML = `
-          <select class="cell-select" data-day="${dayIdx}" data-row="${rowIdx}" data-col="${colIdx}">
-            <option value="">—</option>
-            ${available.map(l => `<option value="${escapeAttr(l)}">${escapeHtml(l)}</option>`).join('')}
-          </select>
-        `;
+        const currentTeachers = getTeachersForCell(schedule, dayIdx, rowIdx, colIdx);
+        td.innerHTML = renderCellSelectors(dayIdx, rowIdx, colIdx, currentTeachers);
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
@@ -236,7 +231,7 @@ function renderTeacherView(teacherName) {
       const assignments = schedule.filter(s => 
         s.day === dayIdx && s.col === slotIdx && s.teacher === teacherName
       );
-      const groups = assignments.map(a => GROUPS[a.row]).join(', ');
+      const groups = [...new Set(assignments.map(a => GROUPS[a.row]))].join(', ');
       td.textContent = groups || '—';
       if (groups) {
         const bg = getColorForLabel(teacherName);
@@ -263,6 +258,7 @@ function renderClassView(groupName) {
   if (groupIdx === -1) return;
   
   container.innerHTML = '';
+  const schedule = getScheduleFromStorage();
   
   const classSection = document.createElement('section');
   classSection.className = 'day-schedule';
@@ -296,15 +292,8 @@ function renderClassView(groupName) {
     
     TIME_BLOCKS.forEach((slot, slotIdx) => {
       const td = document.createElement('td');
-      const schedule = getScheduleFromStorage();
-      const currentVal = schedule.find(s => s.day === dayIdx && s.row === groupIdx && s.col === slotIdx)?.teacher || '';
-      const available = getAvailableLabelsForSlot(dayIdx, slotIdx, groupIdx, currentVal);
-      td.innerHTML = `
-        <select class="cell-select" data-day="${dayIdx}" data-row="${groupIdx}" data-col="${slotIdx}">
-          <option value="">—</option>
-          ${available.map(l => `<option value="${escapeAttr(l)}">${escapeHtml(l)}</option>`).join('')}
-        </select>
-      `;
+      const currentTeachers = getTeachersForCell(schedule, dayIdx, groupIdx, slotIdx);
+      td.innerHTML = renderCellSelectors(dayIdx, groupIdx, slotIdx, currentTeachers);
       tr.appendChild(td);
     });
     tbody.appendChild(tr);
@@ -327,10 +316,39 @@ function getTextColorForLabel(label) {
   return getTextColorForBg(entry.bg);
 }
 
+function getTeachersForCell(schedule, day, row, col) {
+  const teachers = [];
+  schedule.forEach((item) => {
+    if (item.day === day && item.row === row && item.col === col && typeof item.teacher === 'string' && item.teacher) {
+      if (!teachers.includes(item.teacher)) teachers.push(item.teacher);
+    }
+  });
+  return teachers.slice(0, MAX_SELECTIONS_PER_CELL);
+}
+
+function renderCellSelectors(dayIdx, rowIdx, colIdx, currentTeachers = []) {
+  const values = Array.from({ length: MAX_SELECTIONS_PER_CELL }, (_, idx) => currentTeachers[idx] || '');
+  const selects = values.map((currentValue, selectIndex) => {
+    const available = getAvailableLabelsForSlot(dayIdx, colIdx, rowIdx, values, selectIndex);
+    return `
+      <select class="cell-select" data-day="${dayIdx}" data-row="${rowIdx}" data-col="${colIdx}" data-select-index="${selectIndex}">
+        <option value="">—</option>
+        ${available.map((l) => {
+          const selected = l === currentValue ? ' selected' : '';
+          return `<option value="${escapeAttr(l)}"${selected}>${escapeHtml(l)}</option>`;
+        }).join('')}
+      </select>
+    `;
+  }).join('');
+
+  return `<div class="cell-select-stack">${selects}</div>`;
+}
+
 function applyCellColors() {
-  document.querySelectorAll('.cell-select').forEach(sel => {
-    const td = sel.closest('td');
-    const label = sel.value;
+  document.querySelectorAll('td').forEach((td) => {
+    const selects = Array.from(td.querySelectorAll('.cell-select'));
+    if (selects.length === 0) return;
+    const label = selects.find((sel) => sel.value)?.value || '';
     if (label === '') {
       td.style.backgroundColor = '';
       td.style.color = '';
@@ -406,13 +424,18 @@ function renderTitularisEditor() {
 
 function getSchedule() {
   const data = [];
+  const seen = new Set();
   document.querySelectorAll('.cell-select').forEach(sel => {
     const day = parseInt(sel.dataset.day, 10);
     const row = parseInt(sel.dataset.row, 10);
     const col = parseInt(sel.dataset.col, 10);
     const teacher = sel.value || '';
     if (teacher) {
-      data.push({ day, row, col, teacher });
+      const key = `${day}|${row}|${col}|${teacher}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        data.push({ day, row, col, teacher });
+      }
     }
   });
   return data;
@@ -453,16 +476,32 @@ function getUsedLabelsForSlot(dayIdx, slotIdx, excludeRow, useDom = false) {
   return used;
 }
 
-function getAvailableLabelsForSlot(dayIdx, slotIdx, currentRow, currentValue, useDom = false) {
+function getAvailableLabelsForSlot(dayIdx, slotIdx, currentRow, currentValues = [], currentSelectIndex = 0, useDom = false) {
   const used = getUsedLabelsForSlot(dayIdx, slotIdx, currentRow, useDom);
-  return labels.filter(l => !used.includes(l) || l === currentValue);
+  const values = Array.isArray(currentValues)
+    ? currentValues
+    : [currentValues || ''];
+  const currentValue = values[currentSelectIndex] || '';
+  const selectedInCell = values.filter(Boolean);
+
+  return labels.filter((l) => {
+    if (l === currentValue) return true;
+    if (used.includes(l)) return false;
+    if (selectedInCell.includes(l)) return false;
+    return true;
+  });
 }
 
 function refreshOptionsForSlot(dayIdx, slotIdx) {
   document.querySelectorAll(`.cell-select[data-day="${dayIdx}"][data-col="${slotIdx}"]`).forEach(sel => {
     const row = parseInt(sel.dataset.row, 10);
-    const currentVal = sel.value || '';
-    const available = getAvailableLabelsForSlot(dayIdx, slotIdx, row, currentVal, true);
+    const selectIndex = parseInt(sel.dataset.selectIndex || '0', 10);
+    const cellSelects = Array.from(
+      document.querySelectorAll(`.cell-select[data-day="${dayIdx}"][data-row="${row}"][data-col="${slotIdx}"]`)
+    );
+    const currentValues = cellSelects.map((cellSel) => cellSel.value || '');
+    const currentVal = currentValues[selectIndex] || '';
+    const available = getAvailableLabelsForSlot(dayIdx, slotIdx, row, currentValues, selectIndex, true);
     
     const options = [document.createElement('option')];
     options[0].value = '';
@@ -482,18 +521,41 @@ function refreshOptionsForSlot(dayIdx, slotIdx) {
 }
 
 function setSchedule(data) {
+  document.querySelectorAll('.cell-select').forEach((sel) => {
+    sel.value = '';
+  });
+
+  const byCell = new Map();
   data.forEach(({ day, row, col, teacher }) => {
-    const sel = document.querySelector(`.cell-select[data-day="${day}"][data-row="${row}"][data-col="${col}"]`);
-    if (!sel) return;
+    const key = `${day}|${row}|${col}`;
+    if (!byCell.has(key)) byCell.set(key, []);
+    const teachers = byCell.get(key);
+
+    let normalizedTeacher = '';
     if (teacher === '' || teacher == null) {
-      sel.value = '';
+      normalizedTeacher = '';
     } else if (typeof teacher === 'number') {
       const legacyLabel = DEFAULT_TEACHERS[teacher];
-      sel.value = labels.includes(legacyLabel) ? legacyLabel : '';
+      normalizedTeacher = labels.includes(legacyLabel) ? legacyLabel : '';
     } else {
-      sel.value = labels.includes(teacher) ? teacher : '';
+      normalizedTeacher = labels.includes(teacher) ? teacher : '';
+    }
+
+    if (normalizedTeacher && !teachers.includes(normalizedTeacher) && teachers.length < MAX_SELECTIONS_PER_CELL) {
+      teachers.push(normalizedTeacher);
     }
   });
+
+  byCell.forEach((teachers, key) => {
+    const [day, row, col] = key.split('|');
+    const selectors = Array.from(
+      document.querySelectorAll(`.cell-select[data-day="${day}"][data-row="${row}"][data-col="${col}"]`)
+    );
+    selectors.forEach((sel, idx) => {
+      sel.value = teachers[idx] || '';
+    });
+  });
+
   applyCellColors();
 }
 
